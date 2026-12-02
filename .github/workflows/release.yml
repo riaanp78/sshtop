@@ -1,0 +1,206 @@
+
+name: Build DEB and RPM Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (e.g. v0.0.6-alpha)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Package Linux ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+
+    steps:
+      - name: Determine release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9] ]]; then
+            echo "Invalid release tag: $TAG"
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Verify packaging configuration
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f nfpm.yaml ]]; then
+            echo "::error::nfpm.yaml not found in repository root"
+            exit 1
+          fi
+
+          echo "Found nfpm.yaml"
+          ls -lh nfpm.yaml
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build sshtop
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          set -euo pipefail
+
+          go build \
+            -trimpath \
+            -ldflags="-s -w" \
+            -o sshtop \
+            .
+
+          echo "Built binary:"
+          ls -lh sshtop
+          file sshtop
+
+      - name: Install nfpm
+        run: |
+          set -euo pipefail
+
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.47.0
+
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify nfpm
+        run: |
+          set -euo pipefail
+
+          echo "nfpm location:"
+          which nfpm
+
+          echo "nfpm version:"
+          nfpm --version
+
+      - name: Build DEB and RPM
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euxo pipefail
+
+          mkdir -p dist
+
+          echo "===== BUILD INFORMATION ====="
+          echo "Version: $VERSION"
+          echo "Architecture: $GOARCH"
+
+          echo "===== BINARY ====="
+          ls -lh ./sshtop
+          file ./sshtop
+
+          echo "===== NFPM CONFIGURATION ====="
+          cat nfpm.yaml
+
+          echo "===== BUILD DEB ====="
+          nfpm package \
+            --config nfpm.yaml \
+            --packager deb \
+            --target "dist/sshtop_${VERSION}_linux_${GOARCH}.deb"
+
+          echo "===== BUILD RPM ====="
+          nfpm package \
+            --config nfpm.yaml \
+            --packager rpm \
+            --target "dist/sshtop_${VERSION}_linux_${GOARCH}.rpm"
+
+          echo "===== GENERATED PACKAGES ====="
+          ls -lh dist/
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Determine release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download all packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify release packages
+        run: |
+          set -euo pipefail
+
+          echo "Release packages:"
+          ls -lh dist/
+
+          COUNT=$(find dist -maxdepth 1 -type f | wc -l)
+
+          if [[ "$COUNT" -ne 4 ]]; then
+            echo "::error::Expected 4 packages, found $COUNT"
+            exit 1
+          fi
+
+          echo "All four packages are ready."
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          files: dist/*
+          fail_on_unmatched_files: true
