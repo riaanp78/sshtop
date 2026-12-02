@@ -610,4 +610,53 @@ func main() {
 		case ev := <-events:
 			recent = append(recent, ev)
 			if len(recent) > 200 {
-				recent = recent[len
+				recent = recent[len(recent)-200:]
+			}
+
+			switch ev.Kind {
+			case EventInvalidUser:
+				if ev.PID != "" {
+					inProgress[ev.PID] = InProgressEntry{
+						Event:   ev,
+						Started: time.Now(),
+					}
+				}
+				s, ok := stats[ev.IP]
+				if !ok {
+					s = &IPStats{IP: ev.IP}
+					stats[ev.IP] = s
+				}
+				s.Failures++
+				if ev.Login != "" {
+					s.LastLogin = ev.Login
+				}
+				s.LastSeen = ev.Time
+			case EventFailedPass, EventPreauthDrop:
+				if ev.PID != "" {
+					delete(inProgress, ev.PID)
+				}
+				s, ok := stats[ev.IP]
+				if !ok {
+					s = &IPStats{IP: ev.IP}
+					stats[ev.IP] = s
+				}
+				s.Failures++
+				if ev.Login != "" && ev.Login != "-" {
+					s.LastLogin = ev.Login
+				}
+				s.LastSeen = ev.Time
+			case EventAccepted:
+				if ev.PID != "" {
+					delete(inProgress, ev.PID)
+				}
+			}
+		case <-ticker.C:
+			pruneStaleInProgress(inProgress, 60*time.Second, time.Now())
+			active = append(
+				readProcNetFile("/proc/net/tcp", hexPorts, false),
+				readProcNetFile("/proc/net/tcp6", hexPorts, true)...,
+			)
+			renderTop(ports, logSrc, active, inProgress, stats, recent)
+		}
+	}
+}
