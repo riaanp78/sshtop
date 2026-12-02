@@ -457,9 +457,17 @@ func readProcNetFile(path string, hexPorts map[string]bool, isV6 bool) []ActiveC
 	return conns
 }
 
+func procExists(pid string) bool {
+	if pid == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join("/proc", pid))
+	return err == nil
+}
+
 func pruneStaleInProgress(inProgress map[string]InProgressEntry, maxAge time.Duration, now time.Time) {
 	for pid, entry := range inProgress {
-		if now.Sub(entry.Started) > maxAge {
+		if !procExists(pid) || now.Sub(entry.Started) > maxAge {
 			delete(inProgress, pid)
 		}
 	}
@@ -544,6 +552,11 @@ func renderTop(
 }
 
 func main() {
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "sshtop must be run as root or via sudo to read SSH logs and /proc network state.")
+		os.Exit(1)
+	}
+
 	cfgPath := flag.String("config", "/etc/ssh/sshd_config", "path to sshd_config")
 	logPath := flag.String("log", "", "override SSH log file path")
 	fromStart := flag.Bool("from-start", false, "read log file from beginning instead of near end")
@@ -597,53 +610,4 @@ func main() {
 		case ev := <-events:
 			recent = append(recent, ev)
 			if len(recent) > 200 {
-				recent = recent[len(recent)-200:]
-			}
-
-			switch ev.Kind {
-			case EventInvalidUser:
-				if ev.PID != "" {
-					inProgress[ev.PID] = InProgressEntry{
-						Event:   ev,
-						Started: time.Now(),
-					}
-				}
-				s, ok := stats[ev.IP]
-				if !ok {
-					s = &IPStats{IP: ev.IP}
-					stats[ev.IP] = s
-				}
-				s.Failures++
-				if ev.Login != "" {
-					s.LastLogin = ev.Login
-				}
-				s.LastSeen = ev.Time
-			case EventFailedPass, EventPreauthDrop:
-				if ev.PID != "" {
-					delete(inProgress, ev.PID)
-				}
-				s, ok := stats[ev.IP]
-				if !ok {
-					s = &IPStats{IP: ev.IP}
-					stats[ev.IP] = s
-				}
-				s.Failures++
-				if ev.Login != "" && ev.Login != "-" {
-					s.LastLogin = ev.Login
-				}
-				s.LastSeen = ev.Time
-			case EventAccepted:
-				if ev.PID != "" {
-					delete(inProgress, ev.PID)
-				}
-			}
-		case <-ticker.C:
-			pruneStaleInProgress(inProgress, 60*time.Second, time.Now())
-			active = append(
-				readProcNetFile("/proc/net/tcp", hexPorts, false),
-				readProcNetFile("/proc/net/tcp6", hexPorts, true)...,
-			)
-			renderTop(ports, logSrc, active, inProgress, stats, recent)
-		}
-	}
-}
+				recent = recent[len
