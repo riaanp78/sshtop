@@ -61,13 +61,15 @@ type ActiveConn struct {
 	LocalPort  int
 }
 
+const ipPattern = `((?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]*:[0-9a-fA-F:.]+)`
+
 var (
 	rePID         = regexp.MustCompile(`sshd(?:-session)?\[(\d+)\]:`)
-	reInvalidFrom = regexp.MustCompile(`Invalid user (\S+) from ([0-9a-fA-F:.]+)`)
-	reClosedUser  = regexp.MustCompile(`Connection closed by (?:invalid|authenticating) user (\S+) ([0-9a-fA-F:.]+)`)
-	reFailedPass  = regexp.MustCompile(`Failed password for (?:invalid user )?(\S+) from ([0-9a-fA-F:.]+)`)
-	reAccepted    = regexp.MustCompile(`Accepted \S+ for (\S+) from ([0-9a-fA-F:.]+)`)
-	reBareClosed  = regexp.MustCompile(`Connection (?:closed|reset) by ([0-9a-fA-F:.]+)`)
+	reInvalidFrom = regexp.MustCompile(`Invalid user (\S+) from ` + ipPattern)
+	reClosedUser  = regexp.MustCompile(`Connection closed by (?:invalid|authenticating) user (\S+) ` + ipPattern)
+	reFailedPass  = regexp.MustCompile(`Failed password for (?:invalid user )?(\S+) from ` + ipPattern)
+	reAccepted    = regexp.MustCompile(`Accepted \S+ for (\S+) from ` + ipPattern)
+	reBareClosed  = regexp.MustCompile(`Connection (?:closed|reset) by ` + ipPattern)
 )
 
 func parseSSHPorts(mainConfig string) ([]int, error) {
@@ -223,11 +225,15 @@ func portsToHexSet(ports []int) map[string]bool {
 	return set
 }
 
-func cleanIP(raw string) string {
-	if ip := net.ParseIP(raw); ip != nil {
-		return ip.String()
+func parseValidIP(raw string) (string, bool) {
+	ip := net.ParseIP(strings.Trim(raw, "[]"))
+	if ip == nil {
+		return "", false
 	}
-	return raw
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String(), true
+	}
+	return ip.String(), true
 }
 
 func parseLine(line string) (AuthEvent, bool) {
@@ -242,19 +248,29 @@ func parseLine(line string) (AuthEvent, bool) {
 	}
 
 	if m := reFailedPass.FindStringSubmatch(line); m != nil {
-		return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: cleanIP(m[2]), Kind: EventFailedPass}, true
+		if ip, ok := parseValidIP(m[2]); ok {
+			return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: ip, Kind: EventFailedPass}, true
+		}
 	}
 	if m := reInvalidFrom.FindStringSubmatch(line); m != nil {
-		return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: cleanIP(m[2]), Kind: EventInvalidUser}, true
+		if ip, ok := parseValidIP(m[2]); ok {
+			return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: ip, Kind: EventInvalidUser}, true
+		}
 	}
 	if m := reClosedUser.FindStringSubmatch(line); m != nil {
-		return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: cleanIP(m[2]), Kind: EventPreauthDrop}, true
+		if ip, ok := parseValidIP(m[2]); ok {
+			return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: ip, Kind: EventPreauthDrop}, true
+		}
 	}
 	if m := reAccepted.FindStringSubmatch(line); m != nil {
-		return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: cleanIP(m[2]), Kind: EventAccepted}, true
+		if ip, ok := parseValidIP(m[2]); ok {
+			return AuthEvent{Time: ts, PID: pid, Login: m[1], IP: ip, Kind: EventAccepted}, true
+		}
 	}
 	if m := reBareClosed.FindStringSubmatch(line); m != nil {
-		return AuthEvent{Time: ts, PID: pid, Login: "-", IP: cleanIP(m[1]), Kind: EventPreauthDrop}, true
+		if ip, ok := parseValidIP(m[1]); ok {
+			return AuthEvent{Time: ts, PID: pid, Login: "-", IP: ip, Kind: EventPreauthDrop}, true
+		}
 	}
 	return AuthEvent{}, false
 }
