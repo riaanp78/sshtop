@@ -1,5 +1,7 @@
 # sshtop
 
+![Screenshot of SSHTOP](example_look.jpeg)
+
 A zero-dependency `top`-style terminal monitor for SSH activity in Go. It reads SSH listening ports from `sshd_config`, detects the OS log source (`file` or `journald`), tracks active and in-progress connections, and ranks failed authentication attempts by IP address.
 
 ## Features
